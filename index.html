@@ -1,0 +1,17 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="description" content="Planejamento compartilhado do nosso casamento.">
+<title>Nosso casamento</title><link rel="stylesheet" href="/style.css">
+<script type="module" src="/client.mjs"></script>
+</head>
+<body>
+<div class="layout">
+<aside class="sidebar"><a class="brand" href="#painel"><span class="mark" aria-hidden="true">❦</span><span>Nosso<br>casamento</span></a><nav id="nav" aria-label="Seções do casamento"></nav></aside>
+<main id="main"><div id="message" role="status" aria-live="polite"></div><div id="screen"><p>Carregando lançamentos…</p></div></main>
+</div>
+<dialog id="dialog" aria-labelledby="dialog-title">
+<form id="form"><div class="dialog-header"><h2 id="dialog-title"></h2><button type="button" id="close" aria-label="Fechar">×</button></div><div id="fields"></div><p id="form-error" role="alert"></p><div class="form-actions"><button type="button" id="cancel" class="secondary">Cancelar</button><button type="submit" class="primary" id="save">Salvar lançamento</button></div></form>
+</dialog>
+</body></html>
