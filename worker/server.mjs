@@ -1,5 +1,6 @@
 import { sections, categories, references } from './config.mjs';
 import { page, style, client, config } from './assets.mjs';
+import { handleAuth, signedIn } from './auth.mjs';
 
 const json = (body,status=200) => Response.json(body,{status,headers:{'Cache-Control':'no-store','X-Content-Type-Options':'nosniff'}});
 const fail = (message,status=400) => json({message}, status);
@@ -90,11 +91,12 @@ async function api(request,db,path) {
 
 export default {async fetch(request,env) {
   const path=new URL(request.url).pathname;
-  if (!request.headers.get('oai-authenticated-user-id')) {
-    if (path==='/' && request.method==='GET') return Response.redirect(new URL('/signin-with-chatgpt?return_to=%2F',request.url));
-    return fail('Entre para acessar o dashboard.',401);
-  }
   try {
+    if (['/login','/ativar','/sair'].includes(path)) return await handleAuth(request,env,path);
+    if (path!=='/style.css' && !await signedIn(request,env.DB)) {
+      if (path==='/' && request.method==='GET') return Response.redirect(new URL('/login',request.url),303);
+      return fail('Entre para acessar o dashboard.',401);
+    }
     if (path.startsWith('/api/')) return await api(request,env.DB,path);
     if (!Object.hasOwn(assets,path) || request.method!=='GET') return fail('Página não encontrada.',404);
     const [body,type]=assets[path];
@@ -104,3 +106,4 @@ export default {async fetch(request,env) {
     return fail('Não foi possível acessar os registros. Tente novamente.',500);
   }
 }};
+

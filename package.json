@@ -1,1 +1,2 @@
-{"name":"dashboard-casamento","private":true,"type":"module","scripts":{"build":"node build.mjs","check":"node --check client.mjs && node --check worker/server.mjs && node --check worker/config.mjs"}}
+{"name":"dashboard-casamento","private":true,"type":"module","scripts":{"build":"node build.mjs","check":"node --check client.mjs && node --check worker/server.mjs && node --check worker/config.mjs && node --check worker/auth.mjs"}}
+
