@@ -2,7 +2,7 @@ import { sections, categories, references } from './config.mjs';
 
 const $ = (id) => document.getElementById(id);
 const nav = $('nav'), screen = $('screen'), dialog = $('dialog'), form = $('form');
-let records = [], ready = false, editing = null, filter = '';
+let records = [], ready = false, editing = null, filter = '', view = '';
 const h = (tag,text,cls) => {
   const node=document.createElement(tag);
   if (text!==undefined) node.textContent=text;
@@ -22,11 +22,36 @@ const localDate = (offset=0) => {
   const value=new Date(day+'T12:00:00Z'); value.setUTCDate(value.getUTCDate()+offset);
   return value.toISOString().slice(0,10);
 };
+const addMonths = (day,count) => {
+  const [y,m,d]=day.split('-').map(Number), last=new Date(Date.UTC(y,m+count,0)).getUTCDate();
+  return new Date(Date.UTC(y,m-1+count,Math.min(d,last))).toISOString().slice(0,10);
+};
+const daysUntil = (day) => Math.round((Date.parse(day)-Date.parse(localDate()))/86400000);
+const monthLabel = (key) => new Intl.DateTimeFormat('pt-BR',{month:'short',timeZone:'UTC'}).format(new Date(key+'-01')).replace('.','')+'/'+key.slice(2,4);
+const plural = (count,one,many) => count+' '+(count===1?one:many);
+const moneyInput = (cents) => new Intl.NumberFormat('pt-BR',{minimumFractionDigits:2,maximumFractionDigits:2}).format(cents/100);
+// Aceita 1500, 1500,50, 1.500,50 e R$ 1.500,50. Devolve centavos ou null.
+const parseMoney = (text) => {
+  let value=String(text).replace(/R\$|\s/g,'');
+  if (/^\d{1,3}(\.\d{3})+(,\d{1,2})?$/.test(value)) value=value.replace(/\./g,'');
+  return /^\d{1,9}([,.]\d{1,2})?$/.test(value) ? Math.round(Number(value.replace(',','.'))*100) : null;
+};
 const route = () => Object.hasOwn(sections,location.hash.slice(1)) ? location.hash.slice(1) : 'painel';
 const byType = (kind) => records.filter((row)=>row.kind===kind);
 const find = (id) => records.find((row)=>row.id===id);
 const sum = (rows) => rows.reduce((total,row)=>total+(row.amount ?? 0),0);
 const remaining = (row) => row.amount-sum(byType('payment').filter((pay)=>pay.parent===row.id));
+const installmentsOf = (expense) => byType('installment').filter((row)=>row.parent===expense.id);
+const paidOn = (expense) => installmentsOf(expense).reduce((total,row)=>total+row.amount-remaining(row),0);
+const unplanned = (expense) => expense.amount-sum(installmentsOf(expense));
+const taskLate = (row) => row.status!=='Concluído' && !!row.date && row.date<localDate();
+const weddingDay = () => byType('agenda').filter((row)=>row.event==='Dia do casamento' && row.status!=='Cancelado').sort((a,b)=>a.date.localeCompare(b.date))[0];
+// O servidor recebe todos os campos como texto, inclusive os valores.
+const asInput = (row,changes={}) => {
+  const data={version:row.version};
+  for (const [key,,type] of sections[row.kind].fields) if (row[key]!==undefined) data[key]=type==='money'?(row[key]/100).toFixed(2):row[key];
+  return {...data,...changes};
+};
 const recordName = (row) => {
   if (!row) return '—';
   return row.kind==='installment' ? [find(row.parent)?.name,row.name].filter(Boolean).join(' · ') : (row.name || row.category || date(row.date));
@@ -53,19 +78,14 @@ async function api(path,method='GET',data) {
 }
 async function refresh(showMessage=false) {
   try {
-    records=await api('');
-    ready=true;
+    const latest=await api(''), changed=!ready || JSON.stringify(latest)!==JSON.stringify(records);
+    records=latest;ready=true;
     if (showMessage) $('message').textContent='Lançamentos atualizados.';
-    render();
+    if (changed || showMessage) render();
   } catch(error) {
     $('message').textContent=error.message;
     if (!ready) screen.replaceChildren(h('h1','Nosso casamento'),button('Tentar novamente','secondary',()=>refresh()));
   }
-}
-function metric(label,value) {
-  const card=h('div',undefined,'card');
-  card.append(h('p',label),h('strong',value));
-  return card;
 }
 function table(columns,rows,actions) {
   const container=h('div',undefined,'scroll'), grid=h('table'), head=h('thead'), row=h('tr');
@@ -75,12 +95,13 @@ function table(columns,rows,actions) {
   const body=h('tbody');
   for (const record of rows) {
     const tr=h('tr');
-    columns.forEach(([value])=>{
-      const td=h('td'), content=value(record);
+    columns.forEach(([value,title])=>{
+      const td=h('td'), content=value(record);td.dataset.label=title;
       td.append(content); tr.append(td);
     });
     if (actions) {
       const td=h('td'), controls=h('div',undefined,'actions');
+      if (typeof actions==='function') controls.append(...actions(record));
       controls.append(button('Editar','text-action',()=>openForm(record.kind,record)),button('Excluir','text-action danger',()=>remove(record)));
       td.append(controls);tr.append(td);
     }
@@ -102,34 +123,156 @@ function listPanel(title,rows,kind,empty,details) {
   }
   box.append(items);return box;
 }
-function dashboard() {
-  const budgets=byType('budget'), expenses=byType('expense'), installments=byType('installment'), tasks=byType('checklist');
-  const due=installments.filter((row)=>remaining(row)>0);
-  const overdue=due.filter((row)=>row.date<localDate());
-  const upcoming=due.filter((row)=>row.date>=localDate() && row.date<=localDate(30));
-  const totalOpen=(rows)=>rows.reduce((total,row)=>total+remaining(row),0);
-  const sorted=(rows)=>rows.slice().sort((a,b)=>a.date.localeCompare(b.date));
-  const appointments=sorted(byType('agenda').filter((row)=>row.date>=localDate() && !['Realizado','Cancelado'].includes(row.status)));
-  const completed=tasks.filter((row)=>row.status==='Concluído').length;
-  const metrics=h('div',undefined,'metrics');
-  metrics.append(
-    metric('Orçamento previsto',money(sum(budgets))),metric('Valor contratado',money(sum(expenses))),
-    metric('Total pago',money(sum(byType('payment')))),metric('Saldo do orçamento',money(sum(budgets)-sum(expenses))),
-    metric('Parcelas em aberto',money(totalOpen(due))),metric('Saldo vencido',money(totalOpen(overdue))),
-    metric('Vence em 30 dias',money(totalOpen(upcoming))),metric('Checklist concluído',completed+' de '+tasks.length)
-  );
-  const blocks=h('div',undefined,'panels'), costs=panel('Orçamento por categoria'), side=h('div',undefined,'stack');
-  const used=categories.filter((category)=>[...budgets,...expenses].some((row)=>row.category===category));
-  if (used.length) {
-    const rows=used.map((category)=>({category,budget:sum(budgets.filter((x)=>x.category===category)),spent:sum(expenses.filter((x)=>x.category===category))}));
-    costs.append(table([[(x)=>x.category,'Categoria'],[(x)=>money(x.budget),'Previsto'],[(x)=>money(x.spent),'Contratado'],[(x)=>money(x.budget-x.spent),'Saldo']],rows));
-  } else {
-    const p=h('p','Defina os primeiros valores para começar. ','empty');p.append(link('Abrir orçamento','budget'));costs.append(p);
+function countdown() {
+  const wedding=weddingDay(), box=h('section',undefined,'countdown');
+  if (!wedding) {
+    const text=h('div');text.append(h('strong','Quando é o grande dia?'),h('p','Com a data definida, o painel mostra a contagem regressiva.'));
+    box.append(text,button('Definir a data','primary',()=>openForm('agenda',null,{name:'Nosso casamento',event:'Dia do casamento',status:'Confirmado'})));
+    return box;
   }
-  side.append(listPanel('Vencimentos',sorted([...overdue,...upcoming]),'installment','Nenhuma parcela vencida ou a vencer em 30 dias.',(row)=>date(row.date)+' · '+money(remaining(row))));
-  side.append(listPanel('Próximos compromissos',appointments,'agenda','Nenhum compromisso futuro.',(row)=>date(row.date)+(row.time?' · '+row.time:'')));
-  blocks.append(costs,side);
-  screen.append(headers('Painel do casamento','Acompanhem orçamento, pagamentos e próximos compromissos.',button('Nova despesa','primary',()=>openForm('expense'))),metrics,blocks);
+  const days=daysUntil(wedding.date), text=h('div');
+  const full=new Intl.DateTimeFormat('pt-BR',{weekday:'long',day:'numeric',month:'long',year:'numeric',timeZone:'UTC'}).format(new Date(wedding.date));
+  text.append(h('strong',days>1?'Faltam '+days+' dias':days===1?'É amanhã!':days===0?'É hoje!':'Casados há '+plural(-days,'dia','dias')),h('p',[full,wedding.time,wedding.location].filter(Boolean).join(' · ')));
+  box.append(text,button('Alterar','secondary',()=>openForm('agenda',wedding)));
+  return box;
+}
+function meter(total,paid,contracted) {
+  const bar=h('div',undefined,'meter'), scale=Math.max(total,contracted,paid,1);
+  const part=(cls,value)=>{if (value<=0) return;const piece=h('span',undefined,cls);piece.style.width=value/scale*100+'%';bar.append(piece);};
+  part('paid',paid);part('contracted',contracted-paid);
+  bar.setAttribute('aria-hidden','true');
+  return bar;
+}
+function legend() {
+  const box=h('p',undefined,'legend');
+  for (const [cls,text] of [['paid','Pago'],['contracted','Contratado, a pagar'],['free','Previsto e ainda livre']]) {const item=h('span');item.append(h('i',undefined,cls),text);box.append(item);}
+  return box;
+}
+function overview(planned,contracted,paid) {
+  const box=panel('Como está o orçamento'), figures=h('div',undefined,'figures'), free=planned-contracted;
+  const list=[['Previsto',planned],['Contratado',contracted],['Pago',paid],['Falta pagar',contracted-paid]];
+  if (planned) list.push([free<0?'Acima do previsto':'Ainda livre',Math.abs(free),free<0]);
+  for (const [label,value,bad] of list) {
+    const item=h('div');item.append(h('p',label),h('strong',money(value),bad?'danger':undefined));figures.append(item);
+  }
+  box.append(figures,meter(planned,paid,contracted),legend());
+  return box;
+}
+function attention() {
+  const today=localDate(), list=[], add=(level,title,detail,action)=>list.push({level,title,detail,action});
+  const open=byType('installment').filter((row)=>remaining(row)>0).sort((a,b)=>a.date.localeCompare(b.date));
+  const pay=(row)=>button('Pagar','secondary',()=>payForm(row));
+  for (const row of open.filter((x)=>x.date<today)) add('Vencida',recordName(row),money(remaining(row))+' · venceu em '+date(row.date),pay(row));
+  for (const row of open.filter((x)=>x.date>=today && x.date<=localDate(7))) add('Esta semana',recordName(row),money(remaining(row))+' · '+(row.date===today?'vence hoje':'vence em '+date(row.date)),pay(row));
+  for (const row of byType('checklist').filter(taskLate)) add('Atrasada',row.name,'Tarefa com prazo em '+date(row.date)+(row.owner?' · '+row.owner:''),button('Concluir','secondary',()=>setTask(row,'Concluído')));
+  for (const category of categories) {
+    const budget=byType('budget').filter((x)=>x.category===category), spent=sum(byType('expense').filter((x)=>x.category===category));
+    if (budget.length && spent>sum(budget)) add('Acima',category,money(spent-sum(budget))+' acima do previsto',link('Ver despesas','expense'));
+  }
+  for (const row of byType('expense')) {
+    const left=unplanned(row);
+    if (left>0) add('Sem parcela',row.name,money(left)+' ainda sem vencimento definido',button('Parcelar','secondary',()=>splitForm(row)));
+    if (left<0) add('Conferir',row.name,'As parcelas somam '+money(-left)+' a mais que o contrato',link('Ver parcelas','installment'));
+  }
+  for (const row of byType('quote').filter((x)=>x.expires && x.expires>=today && x.expires<=localDate(7) && !['Escolhida','Descartada'].includes(x.status))) add('Cotação',row.name,money(row.amount)+' · válida até '+date(row.expires),link('Comparar','quote'));
+  const box=panel('Precisa de atenção');
+  if (!list.length) {box.append(h('p','Tudo em dia. Nada vencido ou pendente por aqui.','empty'));return box;}
+  const items=h('ul',undefined,'alerts'), show=(rows)=>items.replaceChildren(...rows.map(({level,title,detail,action})=>{
+    const li=h('li'), text=h('div');text.append(h('strong',title),h('p',detail,'muted'));
+    li.append(h('span',level,'badge'+(['Vencida','Atrasada','Acima'].includes(level)?' late':'')),text,action);return li;
+  }));
+  show(list.slice(0,6));box.append(items);
+  if (list.length>6) {const more=button('Ver todos os '+list.length,'text-action',()=>{show(list);more.remove();});box.append(more);}
+  return box;
+}
+function categoryPanel(budgets,expenses) {
+  const box=panel('Orçamento por categoria'), used=categories.filter((category)=>[...budgets,...expenses].some((row)=>row.category===category));
+  if (!used.length) {const p=h('p','Defina os primeiros valores para começar. ','empty');p.append(link('Abrir orçamento','budget'));box.append(p);return box;}
+  const items=h('ul',undefined,'categories');
+  for (const category of used) {
+    const own=expenses.filter((x)=>x.category===category), planned=sum(budgets.filter((x)=>x.category===category)), contracted=sum(own), paid=own.reduce((total,row)=>total+paidOn(row),0), free=planned-contracted;
+    const li=h('li'), top=h('div',undefined,'row');
+    top.append(h('strong',category),planned?h('span',free<0?money(-free)+' acima':money(free)+' livre',free<0?'danger':'muted'):h('span','Sem valor previsto','muted'));
+    li.append(top,meter(planned,paid,contracted),h('p','Previsto '+money(planned)+' · Contratado '+money(contracted)+' · Pago '+money(paid),'muted small'));
+    items.append(li);
+  }
+  box.append(items);return box;
+}
+function monthsPanel() {
+  const box=panel('Quanto vence por mês'), open=byType('installment').filter((row)=>remaining(row)>0), current=localDate().slice(0,7);
+  if (!open.length) {const p=h('p','Nenhuma parcela em aberto. ','empty');p.append(link('Abrir parcelas','installment'));box.append(p);return box;}
+  const total=(rows)=>rows.reduce((value,row)=>value+remaining(row),0), late=open.filter((row)=>row.date<localDate()), next=open.filter((row)=>row.date>=localDate());
+  const last=next.map((row)=>row.date.slice(0,7)).sort().at(-1)||current, bars=[];
+  if (late.length) bars.push(['Vencidas',total(late),true]);
+  for (let i=0,key=current;i<12 && key<=last;i++,key=addMonths(current+'-01',i).slice(0,7)) bars.push([monthLabel(key),total(next.filter((row)=>row.date.slice(0,7)===key))]);
+  const limit=addMonths(current+'-01',11).slice(0,7), later=next.filter((row)=>row.date.slice(0,7)>limit), top=Math.max(...bars.map(([,value])=>value),1);
+  const chart=h('ol',undefined,'months');
+  for (const [label,value,bad] of bars) {
+    const li=h('li'), bar=h('i',undefined,bad?'late':undefined);bar.style.width=value/top*100+'%';
+    const track=h('span',undefined,'track');track.append(bar);track.setAttribute('aria-hidden','true');
+    li.append(h('span',label),track,h('strong',value?money(value):'—'));chart.append(li);
+  }
+  box.append(chart);
+  if (later.length) box.append(h('p','Depois disso: '+money(total(later))+'.','muted small'));
+  return box;
+}
+function tasksPanel() {
+  const tasks=byType('checklist'), done=tasks.filter((row)=>row.status==='Concluído').length, box=panel('Checklist');
+  if (!tasks.length) {const p=h('p','Nenhuma tarefa cadastrada. ','empty');p.append(link('Abrir checklist','checklist'));box.append(p);return box;}
+  box.append(h('p',done+' de '+plural(tasks.length,'tarefa concluída','tarefas concluídas'),'muted'),meter(tasks.length,done,done));
+  const items=h('ul',undefined,'items');
+  for (const row of sortTasks(tasks.filter((x)=>x.status!=='Concluído')).slice(0,5)) {
+    const li=h('li'), text=h('div');text.append(h('span',row.name),h('p',[row.date?'até '+date(row.date):'sem prazo',row.owner].filter(Boolean).join(' · '),'muted small'+(taskLate(row)?' danger':'')));
+    li.append(text,button('Concluir','text-action',()=>setTask(row,'Concluído')));items.append(li);
+  }
+  box.append(items,link('Ver todas','checklist'));return box;
+}
+function dashboard() {
+  const budgets=byType('budget'), expenses=byType('expense');
+  const appointments=byType('agenda').filter((row)=>row.date>=localDate() && row.event!=='Dia do casamento' && !['Realizado','Cancelado'].includes(row.status)).sort((a,b)=>(a.date+(a.time||'')).localeCompare(b.date+(b.time||'')));
+  const left=h('div',undefined,'stack'), right=h('div',undefined,'stack'), blocks=h('div',undefined,'panels');
+  left.append(attention(),categoryPanel(budgets,expenses));
+  right.append(monthsPanel(),listPanel('Próximos compromissos',appointments,'agenda','Nenhum compromisso futuro.',(row)=>date(row.date)+(row.time?' · '+row.time:'')),tasksPanel());
+  blocks.append(left,right);
+  screen.append(headers('Painel do casamento','Acompanhem orçamento, pagamentos e próximos compromissos.',button('Nova despesa','primary',()=>openForm('expense'))),countdown(),overview(sum(budgets),sum(expenses),sum(byType('payment'))),blocks);
+}
+const priorityOrder = ['Alta','Média','Baixa'];
+const sortTasks = (rows) => rows.slice().sort((a,b)=>(a.status==='Concluído')-(b.status==='Concluído') || (a.date||'9999').localeCompare(b.date||'9999') || priorityOrder.indexOf(a.priority)-priorityOrder.indexOf(b.priority));
+const payForm = (row) => openForm('payment',null,{parent:row.id,date:localDate(),amount:remaining(row)});
+async function update(row,changes,message) {
+  try {
+    const saved=await api('/'+row.id,'PUT',asInput(row,changes));
+    records=records.map((item)=>item.id===saved.id?saved:item);render();$('message').textContent=message;return true;
+  } catch(error) { $('message').textContent=error.message; return false; }
+}
+const setTask = (row,status) => update(row,{status},status==='Concluído'?'Tarefa concluída.':'Tarefa reaberta.');
+// Divide sem perder centavos: a última parcela recebe a diferença.
+const splitAmount = (total,count) => Array.from({length:count},(_,i)=>i===count-1?total-Math.floor(total/count)*(count-1):Math.floor(total/count));
+function splitForm(expense) {
+  const plan=(data)=>{
+    const amount=parseMoney(data.amount), count=Number(data.count);
+    if (!amount) throw new Error('Digite o valor como 1.500,00.');
+    if (!Number.isInteger(count) || count<1 || count>36) throw new Error('Informe de 1 a 36 parcelas.');
+    if (amount>unplanned(expense)) throw new Error('O valor passa dos '+money(unplanned(expense))+' que faltam parcelar.');
+    if (amount<count) throw new Error('O valor é pequeno para essa quantidade de parcelas.');
+    if (!data.date) throw new Error('Informe o primeiro vencimento.');
+    return splitAmount(amount,count).map((value,i)=>({kind:'installment',parent:expense.id,name:count===1?'Parcela única':'Parcela '+(i+1)+' de '+count,date:addMonths(data.date,i),amount:(value/100).toFixed(2)}));
+  };
+  showForm({title:'Parcelar '+expense.name,save:'Criar parcelas',fields:[['amount','Valor a parcelar','money',true],['count','Número de parcelas','number',true],['date','Primeiro vencimento','date',true]],defaults:{amount:unplanned(expense),count:'1',date:localDate(30)},
+    preview:(data)=>{const rows=plan(data);return rows.length===1?'Uma parcela de '+money(parseMoney(data.amount))+' em '+date(rows[0].date)+'.':rows.length+' parcelas mensais de '+money(Number(rows[0].amount)*100)+(rows.at(-1).amount!==rows[0].amount?' (a última de '+money(Number(rows.at(-1).amount)*100)+')':'')+', de '+date(rows[0].date)+' a '+date(rows.at(-1).date)+'.';},
+    submit:async(data)=>{
+      const rows=plan(data);let created=0;
+      try { for (const row of rows) {const saved=await api('','POST',row);records=[saved,...records];created++;} }
+      catch(error) { if (!created) throw error;render();return 'Só '+created+' de '+rows.length+' parcelas foram criadas: '+error.message+' Use Parcelar de novo para o valor que falta.'; }
+      return plural(created,'parcela criada.','parcelas criadas.');
+    }});
+}
+function hireForm(quote) {
+  openForm('expense',null,{name:quote.name,category:quote.category,vendor:quote.vendor,amount:quote.amount,date:localDate(),note:quote.note},async()=>{
+    const saved=await api('/'+quote.id,'PUT',asInput(quote,{status:'Escolhida'}));
+    records=records.map((item)=>item.id===saved.id?saved:item);
+    return 'Despesa criada e cotação marcada como escolhida.';
+  });
 }
 const notes = {
   budget:'Definam quanto pretendem gastar em cada categoria.',
@@ -152,24 +295,71 @@ function display(record,key,type) {
   if (key==='status' && value) return h('span',value,'badge'+(['Concluído','Contratado','Realizado'].includes(value)?' done':''));
   return value || '—';
 }
+const views = {
+  installment:[['','Em aberto',(row)=>remaining(row)>0],['late','Vencidas',(row)=>installmentStatus(row)==='Vencida'],['done','Quitadas',(row)=>remaining(row)<=0],['all','Todas',()=>true]],
+  checklist:[['','Pendentes',(row)=>row.status!=='Concluído'],['done','Concluídas',(row)=>row.status==='Concluído'],['all','Todas',()=>true]],
+  agenda:[['','Próximos',(row)=>row.date>=localDate() && !['Realizado','Cancelado'].includes(row.status)],['past','Anteriores',(row)=>row.date<localDate() || ['Realizado','Cancelado'].includes(row.status)],['all','Todos',()=>true]],
+  quote:[['','Em avaliação',(row)=>!['Escolhida','Descartada'].includes(row.status)],['done','Escolhidas',(row)=>row.status==='Escolhida'],['all','Todas',()=>true]]
+};
+const spentOn = (category) => sum(byType('expense').filter((row)=>row.category===category));
+const cheapest = (row) => {
+  const same=byType('quote').filter((x)=>x.category===row.category && x.amount>0 && x.status!=='Descartada');
+  return same.length>1 && same.includes(row) && row.amount===Math.min(...same.map((x)=>x.amount));
+};
+const extraColumns = {
+  budget:[[(row)=>money(spentOn(row.category)),'Contratado'],[(row)=>h('span',money(row.amount-spentOn(row.category)),row.amount<spentOn(row.category)?'danger':undefined),'Saldo']],
+  expense:[[(row)=>money(paidOn(row)),'Pago'],[(row)=>money(row.amount-paidOn(row)),'Falta pagar'],[(row)=>{const left=unplanned(row);return h('span',left>0?'Faltam '+money(left):left<0?'Parcelas a mais':'Parcelada','badge'+(left<0?' late':left?'':' done'));},'Parcelas']],
+  installment:[[(row)=>money(remaining(row)),'Saldo'],[(row)=>{const s=installmentStatus(row);return h('span',s,'badge'+(['Vencida','Pago a mais'].includes(s)?' late':s==='Quitada'?' done':''));},'Situação']],
+  quote:[[(row)=>cheapest(row)?h('span','Menor da categoria','badge done'):'—','Comparação']],
+  checklist:[[(row)=>taskLate(row)?h('span','Atrasada','badge late'):'—','Alerta']]
+};
+const rowActions = {
+  expense:(row)=>unplanned(row)>0?[button('Parcelar','text-action strong',()=>splitForm(row))]:[],
+  installment:(row)=>remaining(row)>0?[button('Pagar','text-action strong',()=>payForm(row))]:[],
+  quote:(row)=>['Escolhida','Descartada'].includes(row.status)?[]:[button('Contratar','text-action strong',()=>hireForm(row))],
+  checklist:(row)=>row.status==='Concluído'?[button('Reabrir','text-action',()=>setTask(row,'A fazer'))]:[button('Concluir','text-action strong',()=>setTask(row,'Concluído'))]
+};
+const plain = (value) => value instanceof Node ? (value.href && value.textContent==='Abrir link'?value.href:value.textContent) : String(value);
+function exportRows(kind,columns,rows) {
+  const cell=(value)=>{const text=value==='—'?'':value.replace(/ /g,' ');return '"'+(/^[=+\-@\t]/.test(text)&&!/^-?R\$/.test(text)&&!/^\+[\d\s()-]+$/.test(text)?"'":'')+text.replace(/"/g,'""')+'"';};
+  const lines=[columns.map(([,title])=>cell(title)),...rows.map((row)=>columns.map(([value])=>cell(plain(value(row)))))];
+  const url=URL.createObjectURL(new Blob(['﻿'+lines.map((line)=>line.join(';')).join('\r\n')],{type:'text/csv;charset=utf-8'}));
+  Object.assign(h('a'),{href:url,download:'casamento-'+sections[kind].label.toLowerCase().normalize('NFD').replace(/[^a-z]/g,'')+'-'+localDate()+'.csv'}).click();
+  setTimeout(()=>URL.revokeObjectURL(url),1000);
+}
 function register(kind) {
-  const meta=sections[kind], rows=byType(kind);
+  const meta=sections[kind];let rows=byType(kind);
   if (kind==='agenda'||kind==='installment') rows.sort((a,b)=>a.date.localeCompare(b.date));
-  const area=h('div',undefined,'panel'), toolbar=h('div',undefined,'toolbar'), grid=h('div');
+  if (kind==='payment') rows.sort((a,b)=>b.date.localeCompare(a.date));
+  if (kind==='checklist') rows=sortTasks(rows);
+  if (kind==='quote') rows.sort((a,b)=>categories.indexOf(a.category)-categories.indexOf(b.category) || a.amount-b.amount);
+  const area=h('div',undefined,'panel'), toolbar=h('div',undefined,'toolbar'), grid=h('div'), total=h('p',undefined,'muted total');
   const search=Object.assign(h('input'),{type:'search',placeholder:'Buscar lançamentos',value:filter});
   search.setAttribute('aria-label','Buscar lançamentos');
+  const fields=meta.fields.filter(([key])=>key!=='event');
+  const columns=[...fields.filter(([key])=>key!=='note').map(([key,title,type])=>[(row)=>display(row,key,type),title]),...(extraColumns[kind]||[])];
+  let found=[];
   const showRows=()=>{
-    const needle=filter.trim().toLocaleLowerCase('pt-BR');
-    const found=rows.filter((row)=>!needle || [...Object.values(row).filter((v)=>typeof v==='string'),recordName(find(row.parent)),recordName(find(row.vendor))].some((v)=>v.toLocaleLowerCase('pt-BR').includes(needle)));
+    const needle=filter.trim().toLocaleLowerCase('pt-BR'), option=views[kind]?.find(([id])=>id===view);
+    found=rows.filter((row)=>(!option || option[2](row)) && (!needle || [...Object.values(row).filter((v)=>typeof v==='string'),recordName(find(row.parent)),recordName(find(row.vendor))].some((v)=>v.toLocaleLowerCase('pt-BR').includes(needle))));
+    const value=kind==='installment' && view!=='done' && view!=='all' ? found.reduce((all,row)=>all+remaining(row),0) : sum(found);
+    total.textContent=plural(found.length,'lançamento','lançamentos')+(['budget','expense','installment','payment'].includes(kind)?' · '+money(value)+(kind==='installment' && (view===''||view==='late')?' em aberto':''):'');
     if (!found.length) {
-      grid.replaceChildren(h('p',needle?'Nenhum resultado para esta busca.':'Nenhum lançamento nesta seção.','empty'));return;
+      grid.replaceChildren(h('p',needle?'Nenhum resultado para esta busca.':rows.length?'Nada nesta lista. Veja em “'+views[kind].at(-1)[1]+'”.':'Nenhum lançamento nesta seção.','empty'));return;
     }
-    const columns=meta.fields.filter(([key])=>key!=='note').map(([key,title,type])=>[(row)=>display(row,key,type),title]);
-    if (kind==='installment') columns.push([(row)=>money(remaining(row)),'Saldo'],[(row)=>{const s=installmentStatus(row);return h('span',s,'badge'+(s==='Vencida'?' late':s==='Quitada'?' done':''));},'Situação']);
-    grid.replaceChildren(table(columns,found,true));
+    grid.replaceChildren(table(columns,found,rowActions[kind]||true));
   };
   search.addEventListener('input',()=>{filter=search.value;showRows();});
-  toolbar.append(search,button('Atualizar','secondary',()=>refresh(true)));area.append(toolbar,grid);showRows();
+  toolbar.append(search,button('Atualizar','secondary',()=>refresh(true)),button('Baixar planilha','secondary',()=>exportRows(kind,[...columns,[(row)=>row.note||'—','Observações']],found)));
+  if (views[kind]) {
+    const tabs=h('div',undefined,'tabs');tabs.setAttribute('role','group');tabs.setAttribute('aria-label','Lançamentos mostrados');
+    for (const [id,label,test] of views[kind]) {
+      const tab=button(label+' ('+rows.filter(test).length+')','tab',()=>{view=id;for (const other of tabs.children) other.setAttribute('aria-pressed',String(other===tab));showRows();});
+      tab.setAttribute('aria-pressed',String(view===id));tabs.append(tab);
+    }
+    area.append(tabs);
+  }
+  area.append(toolbar,total,grid);showRows();
   screen.append(headers(meta.label,notes[kind],button(meta.add,'primary',()=>openForm(kind))),area);
 }
 function render() {
@@ -184,36 +374,64 @@ function render() {
   screen.replaceChildren();
   if (active==='painel') dashboard(); else register(active);
 }
-function openForm(kind,row=null) {
-  editing={kind,row};
-  $('dialog-title').textContent=row?'Editar lançamento':sections[kind].add;
-  $('form-error').textContent='';
+function openForm(kind,row=null,defaults={},after) {
+  const meta=sections[kind];
+  showForm({kind,title:row?'Editar lançamento':meta.add,save:'Salvar lançamento',fields:meta.fields,defaults:row||defaults,submit:async(data)=>{
+    if (kind==='payment') {
+      const parcel=find(data.parent), limit=parcel?remaining(parcel)+(row?.parent===parcel.id?row.amount:0):0, value=Math.round(Number(data.amount)*100);
+      if (parcel && value>limit && !confirm('O pagamento é '+money(value-limit)+' maior que o saldo da parcela. Salvar assim mesmo?')) return false;
+    }
+    const saved=await api(row?'/'+row.id:'',row?'PUT':'POST',{...data,kind,version:row?.version});
+    records=[saved,...records.filter((item)=>item.id!==saved.id)];
+    if (!after) return 'Lançamento salvo.';
+    try { return await after(saved); } catch(error) { return 'Lançamento salvo, mas a cotação não foi atualizada: '+error.message; }
+  }});
+}
+// Nos pagamentos, as parcelas em aberto vêm primeiro e mostram o saldo.
+const optionRows = (type,kind) => kind!=='payment'||type!=='installment' ? byType(type).map((row)=>[recordName(row),row.id]) :
+  byType(type).sort((a,b)=>(remaining(a)<=0)-(remaining(b)<=0) || a.date.localeCompare(b.date)).map((row)=>[recordName(row)+' · '+date(row.date)+' · '+(remaining(row)>0?'saldo '+money(remaining(row)):'quitada'),row.id]);
+function showForm(config) {
+  const {kind,title,save,fields,defaults={}}=config;
+  editing=config;
+  $('dialog-title').textContent=title;$('save').textContent=save;
+  $('form-error').textContent='';$('form-preview').textContent='';
   const area=$('fields');area.replaceChildren();
   let blocked=false;
-  for (const [key,title,type,required] of sections[kind].fields) {
-    const label=h('label',title+(required?' *':''));
-    const options=type==='category'?categories:Array.isArray(type)?type:references.includes(type)?byType(type):null;
+  for (const [key,name,type,required] of fields) {
+    const label=h('label',name+(required?' *':''));
+    const options=type==='category'?categories.map((x)=>[x,x]):Array.isArray(type)?type.map((x)=>[x,x]):references.includes(type)?optionRows(type,kind):null;
     let input;
     if (options) {
       input=h('select');input.append(new Option('Selecione',''));
-      for (const option of options) input.append(typeof option==='string'?new Option(option,option):new Option(recordName(option),option.id));
+      for (const [text,value] of options) input.append(new Option(text,value));
       if (required && !options.length) {
         $('form-error').textContent='Cadastre um item em '+sections[type].label+' antes de continuar.';
         blocked=true;
       }
+      if (type==='installment') label.classList.add('wide');
     } else if (type==='textarea') {
       input=h('textarea');label.classList.add('wide');
     } else {
       input=h('input');input.type=type==='money'?'text':type;
-      if (type==='money') {input.inputMode='decimal';input.placeholder='0,00';input.pattern='[0-9]{1,9}([,.][0-9]{1,2})?';}
+      if (type==='money') {input.inputMode='decimal';input.placeholder='1.500,00';}
+      if (type==='number') {input.min='1';input.max='36';}
     }
     input.name=key;input.required=!!required;
-    if (row?.[key]!==undefined) input.value=type==='money'?(row[key]/100).toFixed(2).replace('.',','):row[key];
+    if (defaults[key]!==undefined) input.value=type==='money'?moneyInput(defaults[key]):defaults[key];
     label.append(input);area.append(label);
   }
+  if (kind==='payment') area.querySelector('[name=parent]').addEventListener('change',(event)=>{
+    const parcel=find(event.target.value), amount=area.querySelector('[name=amount]');
+    if (parcel && !amount.value && remaining(parcel)>0) amount.value=moneyInput(remaining(parcel));
+  });
   $('save').disabled=blocked;
-  dialog.showModal();
+  showPreview();dialog.showModal();
 }
+function showPreview() {
+  if (!editing?.preview) return;
+  try { $('form-preview').textContent=editing.preview(Object.fromEntries(new FormData(form))); } catch(error) { $('form-preview').textContent=error.message; }
+}
+form.addEventListener('input',showPreview);
 async function remove(row) {
   if (!confirm('Excluir este lançamento?')) return;
   try {
@@ -224,17 +442,20 @@ async function remove(row) {
 }
 form.addEventListener('submit',async(event)=>{
   event.preventDefault();$('save').disabled=true;$('form-error').textContent='';
-  const {row,kind}=editing;
-  const data={...Object.fromEntries(new FormData(form)),kind,version:row?.version};
+  const {fields,submit}=editing, data=Object.fromEntries(new FormData(form));
   try {
-    const saved=await api(row?'/'+row.id:'',row?'PUT':'POST',data);
-    records=[saved,...records.filter((item)=>item.id!==saved.id)];
-    dialog.close();render();$('message').textContent='Lançamento salvo.';
+    for (const [key,name,type] of fields) if (type==='money' && data[key]) {
+      const cents=parseMoney(data[key]);
+      if (cents===null) throw new Error('Confira '+name.toLowerCase()+'. Exemplo: 1.500,00.');
+      data[key]=(cents/100).toFixed(2);
+    }
+    const message=await submit(data);
+    if (message!==false) {dialog.close();render();$('message').textContent=message;}
   } catch(error) { $('form-error').textContent=error.message; }
   finally { $('save').disabled=false; }
 });
 for (const control of ['close','cancel']) $(control).addEventListener('click',()=>dialog.close());
-window.addEventListener('hashchange',()=>{filter='';$('message').textContent='';render();window.scrollTo(0,0);});
+window.addEventListener('hashchange',()=>{filter='';view='';$('message').textContent='';render();window.scrollTo(0,0);});
 document.addEventListener('visibilitychange',()=>{if (!document.hidden && ready && !dialog.open) refresh();});
 render();
 refresh();
