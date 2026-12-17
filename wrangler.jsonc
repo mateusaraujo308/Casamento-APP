@@ -2,6 +2,8 @@
   "name": "nosso-casamento",
   "main": "dist/server/index.js",
   "compatibility_date": "2026-06-01",
+  "workers_dev": true,
+  "preview_urls": false,
   "build": { "command": "npm run build" },
   "d1_databases": [
     { "binding": "DB", "database_name": "nosso-casamento", "database_id": "9a5928e7-62ff-41b4-8424-b6266fa96dd0", "migrations_dir": "drizzle" }
