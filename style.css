@@ -27,6 +27,7 @@
 .items li{align-items:center}.items li>a{min-width:0}.items li>.muted{text-align:right}.items+a{display:inline-block;margin-top:8px;font-size:.92rem}
 .tabs{display:flex;flex-wrap:wrap;gap:7px;margin-bottom:12px}.tab{border:1px solid var(--line);background:transparent;color:var(--green);border-radius:20px;padding:6px 13px}.tab[aria-pressed=true]{background:var(--green);color:white;border-color:var(--green)}
 .toolbar{flex-wrap:wrap}.total{margin-bottom:8px;font-size:.9rem}#form-preview:not(:empty){margin-top:12px;padding:9px 12px;background:var(--sage);border-radius:8px;font-size:.92rem}
+.panel>.muted+button,.panel>.muted+input{margin-top:11px}
 .panel>.muted+.meter{margin:9px 0 12px}
 @media(max-width:690px){
 .sidebar{position:relative}.sidebar form{position:absolute;top:10px;right:14px;margin:0}

@@ -45,12 +45,35 @@ async function validate(db,kind,input) {
   return {data,related};
 }
 
+// Traz uma cópia de segurança para uma base vazia e preserva os vínculos.
+// Um único INSERT grava tudo ou nada.
+async function restore(request,db) {
+  if (!request.headers.get('content-type')?.includes('application/json')) return fail('Formato inválido.',415);
+  const body=await request.text();
+  if (body.length>1500000) return fail('Arquivo muito grande.',413);
+  let list;
+  try { list=JSON.parse(body); } catch { return fail('O arquivo não é uma cópia de segurança válida.'); }
+  if (!Array.isArray(list) || !list.length || list.length>5000) return fail('O arquivo não é uma cópia de segurança válida.');
+  const kinds=new Map(list.map((row)=>[row?.id,row?.kind])), clean=[];
+  if (kinds.size!==list.length) return fail('O arquivo tem lançamentos repetidos.');
+  const local={prepare:()=>({bind:(id,kind)=>({first:async()=>kinds.get(id)===kind ? 1 : null})})};
+  for (const row of list) {
+    if (!row || !uid.test(row.id) || !Object.hasOwn(sections,row.kind)) return fail('O arquivo não é uma cópia de segurança válida.');
+    const input=Object.fromEntries(sections[row.kind].fields.map(([key,,type])=>[key,type==='money' && Number.isSafeInteger(row[key]) ? (row[key]/100).toFixed(2) : row[key]]));
+    try { clean.push({id:row.id,kind:row.kind,...await validate(local,row.kind,input)}); }
+    catch(error) { return fail((sections[row.kind].label+': '+(row.name||row.category||row.date||'')).trim()+'. '+error.message); }
+  }
+  const result=await db.prepare("INSERT INTO records(id,kind,data,related) SELECT value->>'id',value->>'kind',value->'data',value->>'related' FROM json_each(?) WHERE NOT EXISTS (SELECT 1 FROM records)").bind(JSON.stringify(clean)).run();
+  return result.meta.changes ? json({count:clean.length},201) : fail('Já existem lançamentos aqui. A cópia só pode ser trazida para um painel vazio.',409);
+}
+
 async function api(request,db,path) {
   if (path==='/api/records' && request.method==='GET') {
     const {results} = await db.prepare('SELECT '+columns+' FROM records ORDER BY updated_at DESC, id').all();
     return json(results.map(unpack));
   }
   if (request.headers.get('origin')!==new URL(request.url).origin) return fail('Origem inválida.',403);
+  if (path==='/api/restore' && request.method==='POST') return restore(request,db);
   const id = path.split('/')[3] || '';
   if (path!=='/api/records' && !(uid.test(id) && path==='/api/records/'+id)) return fail('Rota não encontrada.',404);
   const create = !id && request.method==='POST';

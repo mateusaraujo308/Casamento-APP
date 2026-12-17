@@ -227,12 +227,37 @@ function tasksPanel() {
   }
   box.append(items,link('Ver todas','checklist'));return box;
 }
+function backup() {
+  const url=URL.createObjectURL(new Blob([JSON.stringify(records)],{type:'application/json'}));
+  Object.assign(h('a'),{href:url,download:'casamento-copia-de-seguranca-'+localDate()+'.json'}).click();
+  setTimeout(()=>URL.revokeObjectURL(url),1000);
+}
+function backupPanel() {
+  const box=panel('Cópia de segurança');
+  if (records.length) {
+    box.append(h('p','Guarde uma cópia de todos os lançamentos no seu computador.','muted'),button('Baixar cópia','secondary',backup));
+    return box;
+  }
+  const input=Object.assign(h('input'),{type:'file',accept:'.json,.txt,application/json'});
+  input.setAttribute('aria-label','Arquivo da cópia de segurança');
+  input.addEventListener('change',async()=>{
+    const file=input.files[0];if (!file) return;
+    $('message').textContent='Trazendo os lançamentos…';
+    try {
+      const response=await fetch('/api/restore',{method:'POST',headers:{'Content-Type':'application/json'},body:await file.text()}), result=await response.json();
+      if (!response.ok) throw new Error(result.message);
+      await refresh();$('message').textContent=plural(result.count,'lançamento trazido.','lançamentos trazidos.');
+    } catch(error) { $('message').textContent=error.message;input.value=''; }
+  });
+  box.append(h('p','Este painel está vazio. Se vocês têm uma cópia do painel anterior, escolham o arquivo para trazer tudo.','muted'),input);
+  return box;
+}
 function dashboard() {
   const budgets=byType('budget'), expenses=byType('expense');
   const appointments=byType('agenda').filter((row)=>row.date>=localDate() && row.event!=='Dia do casamento' && !['Realizado','Cancelado'].includes(row.status)).sort((a,b)=>(a.date+(a.time||'')).localeCompare(b.date+(b.time||'')));
   const left=h('div',undefined,'stack'), right=h('div',undefined,'stack'), blocks=h('div',undefined,'panels');
   left.append(attention(),categoryPanel(budgets,expenses));
-  right.append(monthsPanel(),listPanel('Próximos compromissos',appointments,'agenda','Nenhum compromisso futuro.',(row)=>date(row.date)+(row.time?' · '+row.time:'')),tasksPanel());
+  right.append(monthsPanel(),listPanel('Próximos compromissos',appointments,'agenda','Nenhum compromisso futuro.',(row)=>date(row.date)+(row.time?' · '+row.time:'')),tasksPanel(),backupPanel());
   blocks.append(left,right);
   screen.append(headers('Painel do casamento','Acompanhem orçamento, pagamentos e próximos compromissos.',button('Nova despesa','primary',()=>openForm('expense'))),countdown(),overview(sum(budgets),sum(expenses),sum(byType('payment'))),blocks);
 }
