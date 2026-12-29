@@ -301,7 +301,7 @@ function hireForm(quote) {
 }
 const notes = {
   budget:'Definam quanto pretendem gastar em cada categoria.',
-  expense:'Registrem os gastos contratados e vinculem as parcelas depois.',
+  expense:'Cadastrem a despesa e usem Mês a mês para informar valores e vencimentos diferentes.',
   installment:'Vinculem cada parcela a uma despesa. Para gasto à vista, criem uma parcela.',
   payment:'Lancem os pagamentos por parcela. Cada pagamento parcial tem seu próprio registro.',
   vendor:'Acompanhem contatos e negociações.',
@@ -339,7 +339,7 @@ const extraColumns = {
   checklist:[[(row)=>taskLate(row)?h('span','Atrasada','badge late'):'—','Alerta']]
 };
 const rowActions = {
-  expense:(row)=>unplanned(row)>0?[button('Parcelar','text-action strong',()=>splitForm(row))]:[],
+  expense:(row)=>unplanned(row)>0?[button('Mês a mês','text-action strong',()=>monthlyForm(row)),button('Parcelar','text-action strong',()=>splitForm(row))]:[],
   installment:(row)=>remaining(row)>0?[button('Pagar','text-action strong',()=>payForm(row))]:[],
   quote:(row)=>['Escolhida','Descartada'].includes(row.status)?[]:[button('Contratar','text-action strong',()=>hireForm(row))],
   checklist:(row)=>row.status==='Concluído'?[button('Reabrir','text-action',()=>setTask(row,'A fazer'))]:[button('Concluir','text-action strong',()=>setTask(row,'Concluído'))]
@@ -352,6 +352,83 @@ function exportRows(kind,columns,rows) {
   Object.assign(h('a'),{href:url,download:'casamento-'+sections[kind].label.toLowerCase().normalize('NFD').replace(/[^a-z]/g,'')+'-'+localDate()+'.csv'}).click();
   setTimeout(()=>URL.revokeObjectURL(url),1000);
 }
+function monthlyPlan(expense, entries) {
+  const rows=[];
+  for(const [i,entry] of entries.entries()){
+    const cents=parseMoney(entry.amount);
+    if(!entry.date || !cents) throw new Error('Confira a data e o valor da linha '+(i+1)+'.');
+    rows.push({kind:'installment',parent:expense.id,date:entry.date,
+      name:'Parcela de '+date(entry.date),amount:(cents/100).toFixed(2)});
+  }
+  const total=entries.reduce((n,item)=>n+parseMoney(item.amount),0);
+  const left=unplanned(expense)-total;
+  if(left<0) throw new Error('O total ultrapassa o saldo em '+money(-left)+'.');
+  return {rows,total,left};
+}
+function monthlyForm(expense){
+  const area=$('fields'), list=h('div',undefined,'wide'), summary=h('p',undefined,'wide');
+  const entries=[];
+  editing={monthly:true,fields:[],submit:saveMonths};
+  $('dialog-title').textContent='Mês a mês · '+expense.name;
+  $('form-error').textContent='';
+  if($('form-preview')) $('form-preview').textContent='';
+  $('save').textContent='Salvar parcelas';
+  const add=button('+ Adicionar mês','secondary wide',()=>appendMonth());
+  area.replaceChildren(h('p','Disponível para parcelar: '+money(unplanned(expense)),'wide'),list,add,summary);
+  summary.setAttribute('aria-live','polite');
+  function read(){return entries.map(e=>({date:e.day.value,amount:e.value.value}));}
+  function updateSummary(){
+    const total=read().reduce((n,item)=>n+(parseMoney(item.amount)||0),0);
+    const left=unplanned(expense)-total;
+    summary.textContent='Total: '+money(total)+(left<0?' · Excedente: '+money(-left):' · A distribuir: '+money(left));
+    $('save').disabled=left<0;
+    entries.forEach(e=>e.remove.disabled=entries.length===1);
+  }
+  let anchor;
+  function appendMonth(){
+    const last=entries.at(-1)?.day.value;
+    if(last) anchor=Math.max(anchor,Number(last.slice(-2)));
+    const base=last||localDate();
+    const d=new Date(base+'T12:00:00Z');
+    if(last){
+      d.setUTCDate(1);d.setUTCMonth(d.getUTCMonth()+2);d.setUTCDate(0);
+      d.setUTCDate(Math.min(anchor,d.getUTCDate()));
+    }else anchor=d.getUTCDate();
+    const line=h('div',undefined,'toolbar');
+    line.style.display='flex';line.style.flexWrap='wrap';
+    line.style.gap='10px';line.style.alignItems='end';
+    const day=Object.assign(h('input'),{type:'date',required:true,value:d.toISOString().slice(0,10)});
+    const value=Object.assign(h('input'),{type:'text',required:true,inputMode:'decimal',placeholder:'0,00'});
+    const due=h('label','Vencimento'), price=h('label','Valor (R$)');
+    due.style.flex='1 1 145px';price.style.flex='1 1 115px';
+    due.append(day);price.append(value);
+    const remove=button('Remover','text-action danger',()=>{
+      entries.splice(entries.indexOf(item),1);line.remove();updateSummary();
+    });
+    const item={day,value,remove};
+    day.addEventListener('change',()=>{if(day.value) anchor=Number(day.value.slice(-2));});
+    value.addEventListener('input',updateSummary);
+    entries.push(item);line.append(due,price,remove);list.append(line);updateSummary();
+    if(dialog.open)value.focus();
+  }
+  async function saveMonths(){
+    const {rows}=monthlyPlan(expense,read());
+    let created=0;
+    area.inert=true;
+    try{
+      for(const row of rows){
+        const saved=await api('','POST',row);
+        records=[saved,...records];created++;
+      }
+    }catch(error){
+      if(!created)throw error;
+      return created+' de '+rows.length+' parcelas salvas. Confira as parcelas antes de continuar. '+error.message;
+    }finally{area.inert=false;}
+    return created===1?'Parcela salva.':created+' parcelas salvas.';
+  }
+  appendMonth();dialog.showModal();
+}
+
 function register(kind) {
   const meta=sections[kind];let rows=byType(kind);
   if (kind==='agenda'||kind==='installment') rows.sort((a,b)=>a.date.localeCompare(b.date));
